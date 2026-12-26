@@ -160,6 +160,57 @@ suite('git smoke test', function () {
 		});
 	}
 
+	for (const untrackedChanges of ['mixed', 'separate', 'hidden']) {
+		test(`lists staged files that have been modified or deleted since once when unstaging them (untrackedChanges: ${untrackedChanges})`, async function () {
+			const config = workspace.getConfiguration('git');
+			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
+			const modelRepository = getModel().getRepository(repository.rootUri)!;
+			const newFiles = ['added.txt', 'added-modified.txt', 'added-deleted.txt'];
+			const read = () => ({
+				index: modelRepository.indexChanges.map(r => path.basename(r.resourceUri.fsPath)).sort(),
+				workingTree: modelRepository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)).sort(),
+				untracked: modelRepository.untrackedChanges.map(r => path.basename(r.resourceUri.fsPath)).sort()
+			});
+
+			try {
+				await config.update('untrackedChanges', untrackedChanges, ConfigurationTarget.Global);
+				newFiles.forEach(name => fs.writeFileSync(file(name), 'staged'));
+				fs.writeFileSync(file('app.js'), 'staged');
+				fs.writeFileSync(file('index.pug'), 'staged');
+				await repository.add([...newFiles, 'app.js', 'index.pug'].map(file));
+
+				fs.writeFileSync(file('added-modified.txt'), 'modified after staging');
+				fs.writeFileSync(file('app.js'), 'modified after staging');
+				fs.rmSync(file('added-deleted.txt'));
+				fs.rmSync(file('index.pug'));
+				await repository.status();
+
+				// The first state is the optimistic one, the last one is from git status
+				const states: ReturnType<typeof read>[] = [];
+				const listener = modelRepository.onDidChangeResources(() => states.push(read()));
+				try {
+					await modelRepository.revert([]);
+				} finally {
+					listener.dispose();
+				}
+
+				const tracked = ['app.js', 'index.pug'];
+				const untracked = ['added-modified.txt', 'added.txt'];
+				const expected = {
+					index: [],
+					workingTree: untrackedChanges === 'mixed' ? [...untracked, ...tracked] : tracked,
+					untracked: untrackedChanges === 'separate' ? untracked : []
+				};
+				assert.deepStrictEqual({ first: states.at(0), last: states.at(-1), optimistic: states.length > 1 }, { first: expected, last: expected, optimistic: true });
+			} finally {
+				await config.update('untrackedChanges', previous, ConfigurationTarget.Global);
+				newFiles.forEach(name => fs.rmSync(file(name), { force: true }));
+				cp.execSync('git reset -q --hard HEAD', { cwd });
+				await repository.status();
+			}
+		});
+	}
+
 	test('lists nested and top-level untracked files in a stash', async function () {
 		const model = getModel();
 		const repositoryPath = await fs.promises.realpath(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-smoke-')));
