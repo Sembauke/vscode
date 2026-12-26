@@ -18,6 +18,7 @@ import { Git, findGit } from '../git';
 import { GitIgnoreDecorationProvider } from '../decorationProvider';
 import type { GitExtensionImpl } from '../api/extension';
 import type { Model } from '../model';
+import type { Resource } from '../repository';
 import { toGitUri } from '../uri';
 
 suite('git smoke test', function () {
@@ -166,10 +167,11 @@ suite('git smoke test', function () {
 			const previous = config.inspect<string>('untrackedChanges')?.globalValue;
 			const modelRepository = getModel().getRepository(repository.rootUri)!;
 			const newFiles = ['added.txt', 'added-modified.txt', 'added-deleted.txt'];
+			const list = (resources: readonly Resource[]) => resources.map(r => `${r.letter} ${path.basename(r.resourceUri.fsPath)}`).sort();
 			const read = () => ({
-				index: modelRepository.indexChanges.map(r => path.basename(r.resourceUri.fsPath)).sort(),
-				workingTree: modelRepository.workingTreeChanges.map(r => path.basename(r.resourceUri.fsPath)).sort(),
-				untracked: modelRepository.untrackedChanges.map(r => path.basename(r.resourceUri.fsPath)).sort()
+				index: list(modelRepository.indexChanges),
+				workingTree: list(modelRepository.workingTreeChanges),
+				untracked: list(modelRepository.untrackedChanges)
 			});
 
 			try {
@@ -194,11 +196,11 @@ suite('git smoke test', function () {
 					listener.dispose();
 				}
 
-				const tracked = ['app.js', 'index.pug'];
-				const untracked = ['added-modified.txt', 'added.txt'];
+				const tracked = ['D index.pug', 'M app.js'];
+				const untracked = ['U added-modified.txt', 'U added.txt'];
 				const expected = {
 					index: [],
-					workingTree: untrackedChanges === 'mixed' ? [...untracked, ...tracked] : tracked,
+					workingTree: untrackedChanges === 'mixed' ? [...tracked, ...untracked] : tracked,
 					untracked: untrackedChanges === 'separate' ? untracked : []
 				};
 				assert.deepStrictEqual({ first: states.at(0), last: states.at(-1), optimistic: states.length > 1 }, { first: expected, last: expected, optimistic: true });

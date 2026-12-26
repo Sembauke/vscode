@@ -346,8 +346,8 @@ export class Resource implements SourceControlResourceState {
 		await commands.executeCommand<void>(command.command, ...(command.arguments || []));
 	}
 
-	clone(resourceGroupType?: ResourceGroupType) {
-		return new Resource(this._commandResolver, resourceGroupType ?? this._resourceGroupType, this._resourceUri, this._type, this._useIcons, this._renameResourceUri, this._repositoryKind);
+	clone(resourceGroupType?: ResourceGroupType, type?: Status) {
+		return new Resource(this._commandResolver, resourceGroupType ?? this._resourceGroupType, this._resourceUri, type ?? this._type, this._useIcons, this._renameResourceUri, this._repositoryKind);
 	}
 }
 
@@ -1299,42 +1299,34 @@ export class Repository implements Disposable {
 				const untrackedChanges = config.get<'mixed' | 'separate' | 'hidden'>('untrackedChanges');
 				const untrackedChangesResourceGroupType = untrackedChanges === 'mixed' ? ResourceGroupType.WorkingTree : ResourceGroupType.Untracked;
 
-				const resourcePaths = resources.length === 0 ?
-					this.indexChanges.map(r => r.resourceUri.fsPath) : resources.map(r => r.fsPath);
+				const resourcePaths = new Set(resources.length === 0 ?
+					this.indexChanges.map(r => r.resourceUri.fsPath) : resources.map(r => r.fsPath));
 
+				const unstagedResources = this.indexChanges.filter(r => resourcePaths.has(r.resourceUri.fsPath));
+				const addedResources = unstagedResources.filter(r => r.type === Status.INDEX_ADDED);
+				const addedResourcePaths = new Set(addedResources.map(r => r.resourceUri.fsPath));
 				const workingTreeTypes = new Map(this.workingTreeChanges.map(r => [r.resourceUri.fsPath, r.type]));
 
-				// Collect removed resources. A resource can also have a working tree change
-				// (ex: staged, and then modified or deleted), and must not be listed twice.
-				const trackedResources: Resource[] = [];
-				const untrackedResources: Resource[] = [];
-				const addedResourcePaths = new Set<string>();
-				for (const resource of this.indexChanges) {
-					const resourcePath = resource.resourceUri.fsPath;
-					if (resourcePaths.includes(resourcePath)) {
-						if (resource.type === Status.INDEX_ADDED) {
-							// The file is no longer tracked, so its working tree change goes
-							// away, and there is nothing left of it if it has been deleted
-							addedResourcePaths.add(resourcePath);
-							if (workingTreeTypes.get(resourcePath) !== Status.DELETED) {
-								untrackedResources.push(resource.clone(untrackedChangesResourceGroupType));
-							}
-						} else if (!workingTreeTypes.has(resourcePath)) {
-							trackedResources.push(resource.clone(ResourceGroupType.WorkingTree));
-						}
-					}
-				}
+				// Tracked files move to the working group, unless they already have a change there
+				const trackedResources = unstagedResources
+					.filter(r => r.type !== Status.INDEX_ADDED && !workingTreeTypes.has(r.resourceUri.fsPath))
+					.map(r => r.clone(ResourceGroupType.WorkingTree));
+
+				// Added files become untracked, unless they have been deleted since
+				const untrackedResources = addedResources
+					.filter(r => workingTreeTypes.get(r.resourceUri.fsPath) !== Status.DELETED)
+					.map(r => r.clone(untrackedChangesResourceGroupType, Status.UNTRACKED));
 
 				// Remove resource(s) from index group
 				const indexGroup = this.indexChanges
-					.filter(r => !resourcePaths.includes(r.resourceUri.fsPath));
+					.filter(r => !resourcePaths.has(r.resourceUri.fsPath));
 
-				// Add resource(s) to working group
-				const workingTreeChanges = this.workingTreeChanges
-					.filter(r => !addedResourcePaths.has(r.resourceUri.fsPath));
-				const workingTreeGroup = untrackedChanges === 'mixed' ?
-					[...workingTreeChanges, ...trackedResources, ...untrackedResources] :
-					[...workingTreeChanges, ...trackedResources];
+				// Add resource(s) to working group, without the previous changes of added files
+				const workingTreeGroup = [
+					...this.workingTreeChanges.filter(r => !addedResourcePaths.has(r.resourceUri.fsPath)),
+					...trackedResources,
+					...(untrackedChanges === 'mixed' ? untrackedResources : [])
+				];
 
 				// Add resource(s) to untracked group
 				const untrackedGroup = untrackedChanges === 'separate' ?
